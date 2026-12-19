@@ -1,0 +1,8 @@
+Источники:
+{% for s in sources %}
+[{{ s.n }}] {{ "внешняя справка" if s.external else "документ организации" }}: {{ s.citation }}
+<<<
+{{ s.text }}
+>>>
+{% endfor %}
+Вопрос: {{ question }}

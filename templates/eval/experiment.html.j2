@@ -1,0 +1,178 @@
+{#- Страница эксперимента. Данные готовит inverum.eval.html_report; здесь только разметка. -#}
+{% macro score(v, good=0.8, warn=0.5) -%}
+<td class="num">
+  {%- if v is float and 0 <= v <= 1 %}<span class="bar" style="width:{{ (v * 40) | int }}px"></span>{% endif -%}
+  <span class="{% if v is number %}{{ 'good' if v >= good else 'warn' if v >= warn else 'bad' }}{% endif %}">{{ v | num }}</span>
+</td>
+{%- endmacro %}
+{% macro hit_recall(data) -%}
+{# HitRate@5 / Recall@5 по ретриверам и по категориям: одинаково для документов и мест #}
+{% call table(["ретривер"] + data.cols) %}
+{% for name, values in data.rows %}
+<tr><td>{{ name }}</td>{% for v in values %}{{ score(v) }}{% endfor %}</tr>
+{% endfor %}
+{% endcall %}
+{% if data.categories %}
+<h3>По категориям вопросов: HitRate@5 / Recall@5</h3>
+{% call table(data.category_headers) %}
+{% for c in data.categories %}
+<tr><td>{{ c.name }}</td><td class="num">{{ c.questions }}</td>{% for v in c.hit %}{{ score(v) }}{% endfor %}{{ score(c.recall) }}</tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+{%- endmacro %}
+{% macro table(headers) -%}
+<div class="scroll"><table>
+<thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+<tbody>
+{{ caller() }}
+</tbody>
+</table></div>
+{%- endmacro %}
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>inverum · {{ title }}</title>
+<style>
+{% include "experiment.css" %}
+</style>
+</head>
+<body><main>
+<div><strong>inverum</strong> · у каждого ответа есть основание.</div>
+<h1>{{ title }}</h1>
+<div class="meta muted">{% for key, value in meta %}<span>{{ key }}: {{ value }}</span>{% endfor %}</div>
+{% if cards %}
+<div class="cards">
+{% for label, value in cards %}
+  <div class="card"><span class="muted">{{ label }}</span><b>{{ value | num }}</b></div>
+{% endfor %}
+</div>
+{% endif %}
+{% if no_questions %}
+<p class="muted">{{ no_questions }}</p>
+{% endif %}
+
+{% if docs %}
+<h2>Поиск по doc_id (формат контракта)</h2>
+<p class="muted">Вопросов с expected_doc_ids: {{ docs.questions }}. HitRate@5 — доля вопросов, у которых ожидаемый документ есть среди документов top-5 фрагментов; Recall@5 — доля найденных ожидаемых документов. BM25 — baseline.</p>
+{{ hit_recall(docs) }}
+{% endif %}
+
+{% if places %}
+<h2>Поиск до места в документе (evidence_hint)</h2>
+<p class="muted">Вопросов с найденными местами: {{ places.questions }}, мест: {{ places.places }}. Место — пункт, раздел или приложение из evidence_hint («A-HR-006, п. 7.3–7.4»). HitRate@5 — доля вопросов, у которых в top-5 есть фрагмент хотя бы одного места; Recall@5 — доля найденных мест вопроса. Ненайденные места — в «Проблемах golden dataset».</p>
+{{ hit_recall(places) }}
+{% endif %}
+
+{% if retrieval %}
+<h2>Поиск до фрагмента (evidence_quote)</h2>
+<p class="muted">Вопросов с найденной цитатой: {{ retrieval.questions | num }}. Hit@k — доля вопросов, у которых в top-k есть именно тот фрагмент, где стоит цитата, а не любой фрагмент нужного документа. BM25 — baseline.</p>
+{% call table(["ретривер"] + retrieval.cols) %}
+{% for name, values in retrieval.rows %}
+<tr><td>{{ name }}</td>{% for v in values %}{{ score(v) }}{% endfor %}</tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+
+{% if contract %}
+<h2>Ответы в формате контракта</h2>
+<p class="muted">Статусы: {{ contract.statuses }}. Совпадение с expected_status: {{ contract.agreement | num }}. Задержка p50 / max: {{ contract.p50 }} / {{ contract.max }} мс. Ответы целиком — results/run.jsonl.</p>
+{% if contract.by_category %}
+{% call table(["категория", "совпадение статуса"]) %}
+{% for name, value in contract.by_category %}
+<tr><td>{{ name }}</td>{{ score(value) }}</tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+{% endif %}
+
+{% if cited %}
+<h2>Ссылки ответа на место (evidence_hint)</h2>
+<p class="muted">Ответов {{ cited.answered }} из {{ cited.questions }} вопросов с найденными местами (у отказа ссылок нет). HitRate — доля ответов, где хоть одна ссылка ведёт во фрагмент нужного места; Recall — доля мест вопроса, на которые есть ссылка.</p>
+{% call table(["категория", "hit_rate", "recall"]) %}
+<tr><td>все</td>{{ score(cited.hit_rate) }}{{ score(cited.recall) }}</tr>
+{% for name, row in cited.by_category.items() %}
+<tr><td>{{ name }}</td>{{ score(row.hit_rate) }}{{ score(row.recall) }}</tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+
+{% if tools or tools_skipped %}
+<h2>Внешние инструменты</h2>
+{% endif %}
+{% if tools %}
+<p class="muted">Вопросы с expected_tools / expected_value (категория custom, в итоги контракта не входят). Выбор — какие инструменты вызваны; отклонено привязкой — аргумент модели не нашёлся в тексте; значение — ожидаемое число стоит в ответе.</p>
+{% call table(["вопросов"] + tools.cols + ["grounding_rejected"]) %}
+<tr><td>{{ tools.questions }}</td>{% for v in tools.scores %}{{ score(v) }}{% endfor %}<td>{{ tools.grounding_rejected }}</td></tr>
+{% endcall %}
+{% call table(["вопрос", "ожидались", "вызваны", "аргументы", "значение", "в ответе", "причины"]) %}
+{% for r in tools.rows %}
+<tr><td>{{ r.qid }}</td><td>{{ r.expected }}</td><td class="{{ 'good' if r.ok else 'bad' }}">{{ r.called }}</td><td>{{ r.args }}</td><td>{{ r.expected_value }}</td><td>{{ r.in_answer }}</td><td>{{ r.reasons }}</td></tr>
+{% endfor %}
+{% endcall %}
+{% elif tools_skipped %}
+<p class="muted">{{ tools_skipped }}</p>
+{% endif %}
+
+{% if problems %}
+<h2>Проблемы golden dataset</h2>
+<p class="muted">Вопрос оценивается, но результат по нему искажён: документа нет в корпусе (опечатка, другой корпус, файл отброшен отбором), ожидается отказ при указанных документах или цитата evidence_quote не найдена в документе (ошибка в цитате, разборе или цитата на стыке двух фрагментов).</p>
+{% call table(["вопрос", "doc_id", "проблема"]) %}
+{% for p in problems %}
+<tr><td>{{ p.id }}</td><td>{{ p.doc_id }}</td><td>{{ p.problem }}</td></tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+
+{% if self_check %}
+<h2>Самопроверка chunk_self</h2>
+<p class="muted">Запрос — текст фрагмента, ожидается он сам на 1-м месте (выборка {{ self_check.sample }}). Ниже 0.95 — признак ошибки в проводке.</p>
+{% call table(["ретривер", "hit@1"]) %}
+{% for name, row in self_check.by_retriever.items() %}
+<tr><td>{{ name }}</td>{{ score(row["hit@1"], good=0.95, warn=0.9) }}</tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+
+{% if questions %}
+<h2>Вопросы</h2>
+<p class="muted">Ранг первого фрагмента из ожидаемого документа у каждого ретривера; через «/» — ранг фрагмента из места evidence_hint и ранг фрагмента с цитатой evidence_quote, если они есть. Сначала худшие по {{ questions.main }}.</p>
+{% call table(["qid", "вопрос"] + questions.retrievers + ["top-1 " ~ questions.main]) %}
+{% for q in questions.rows %}
+<tr><td>{{ q.qid }}</td><td>{{ q.query }}</td>
+  {%- for r in q.ranks %}<td class="num {{ r.cls }}">{{ r.text }}</td>{% endfor -%}
+  <td><details><summary>{{ q.citation or "—" }}</summary><span class="muted">{{ q.snippet or "" }}</span></details></td></tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+
+{% if old_answers %}
+<h2>Ответы</h2>
+<p class="muted">Вопросов: {{ old_answers.questions }} (с ответом {{ old_answers.answerable }}, без ответа {{ old_answers.unanswerable }}). Статусы: {{ old_answers.statuses }}.</p>
+{% elif answers_skipped %}
+<h2>Ответы</h2><p class="muted">Пропущено: {{ answers_skipped }}</p>
+{% endif %}
+{% if answers %}
+{% if answers_heading %}
+<h2>Ответы по вопросам</h2>
+<p class="muted">≠ — статус не совпал с ожидаемым. Эталон и место в документах — в раскрытой строке.</p>
+{% endif %}
+{% call table(["qid"] + (["категория"] if golden else []) + ["вопрос", "ожидается", "статус", "ответ", "мс"]) %}
+{% for a in answers %}
+<tr><td>{{ a.qid }}</td>{% if golden %}<td>{{ a.category }}</td>{% endif %}<td>{{ a.query }}</td>
+  <td class="{{ 'bad' if a.mismatch else '' }}">{{ a.expected }}{{ " ≠" if a.mismatch else "" }}</td>
+  <td><span class="tag {{ a.status_class }}">{{ a.status }}</span></td>
+  <td><details><summary>{{ a.summary }}</summary>{{ a.text }}
+    {%- for c in a.citations %}<div class="muted">{{ c }}</div>{% endfor %}
+    {%- if a.reference_answer %}<div class="ref"><b>Эталон:</b> {{ a.reference_answer }}</div>{% endif %}
+    {%- if a.evidence_hint %}<div class="muted">где в документах: {{ a.evidence_hint }}</div>{% endif %}
+    {%- for quote in a.quotes %}<div class="muted">цитата: «{{ quote }}»</div>{% endfor -%}
+    <div class="muted">{{ a.checks }}{% if a.places_cited %}, места в ссылках: {{ a.places_cited }}{% endif %}</div><div class="muted">trace_id={{ a.trace_id }}</div></details></td>
+  <td class="num">{{ a.ms or "—" }}</td></tr>
+{% endfor %}
+{% endcall %}
+{% endif %}
+</main></body>
+</html>

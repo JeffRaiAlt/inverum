@@ -1,0 +1,30 @@
+# Быстрая оценка поиска и рабочие настройки, перенесённые из .env. Запуск: inverum eval -c fast-eval
+# Наследник основного конфига: всё, что здесь не указано, берётся из inverum.toml. Разделы сливаются
+# по ключам, значение (и список) заменяется целиком. В .env остаётся только LLM_API_KEY.
+extends = "inverum.toml"
+
+[paths]
+index = "var/builds"                      # каталог индексов (build-ов); можно указать чистую директорию
+models = "models"                         # веса моделей (кэш Hugging Face)
+
+[source]
+root = "data/datasets/demo_a/raw/Dataset_A/documents"  # каталог с документами
+# root = "C:/MIPT_2/LProjects/Practicum/data/datasets/demo/raw/ИТ"
+
+[llm]
+base_url = "http://localhost:11434/v1"    # любой OpenAI-совместимый API (облако, шлюз, Ollama, vLLM)
+model = "qwen3.5:9b"
+
+[external]
+tools = ["wikipedia"]                     # внешний источник настроен — используется в режиме local_plus_external
+
+[external.wikipedia]
+base_url = "https://ru.wikipedia.org/w/api.php"
+timeout_s = 5
+
+[serve]
+port = 8000
+
+[eval]
+answers = false                           # только поиск: минуты вместо получаса, LLM не нужна
+self_check_sample = 0                     # без самопроверки сборки индекса

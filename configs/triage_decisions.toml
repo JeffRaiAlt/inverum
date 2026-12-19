@@ -1,0 +1,24 @@
+# Заготовка ручных решений. Перенесите нужное в файл решений (triage.decisions в конфиге).
+# В каждой группе переместите строку действующей версии из drop в keep.
+# Если файлы группы — разные документы, замените группу на [[separate]] с files = [ … ].
+version = 1
+
+# G0001, правило renamed-copies
+[[group]]
+keep = [
+  {path = "A-REG-005.docx", sha256 = "400dccc04574a9cc4f9df48921977e2006bf7880cdaa886794c4ad24838f90b7" }
+]
+drop = [
+  { path = "A-REG-012.docx", sha256 = "3f7d86f377c4cdd5ba2bbaa633d4f998ffb3e97db1c9df9d390b9ccd32e6e29c" },  # 2026-12-03, 42 КБ
+]
+note = ""
+
+# G0002, правило versions
+[[group]]
+keep = [
+  { path = "A-REG-008.docx", sha256 = "4790ddf1b63f7e5e7a1daf0ce000dbd0d62c9a923b422da25878d317edac8e86" },  # 2026-12-03, 40 КБ
+]
+drop = [
+  { path = "AAC-REG-008.docx", sha256 = "f52437dabdef1d1539d2f7677b0d1a4cf96fd8820079b8fb8503e324f5b3b721" },  # 2026-12-18, 25 КБ
+]
+note = ""

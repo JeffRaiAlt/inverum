@@ -1,0 +1,10 @@
+{% if fragments -%}
+Источники:
+{% for f in fragments %}
+[{{ f.n }}] {{ f.citation }}
+<<<
+{{ f.text }}
+>>>
+{% endfor %}
+{% endif -%}
+Вопрос: {{ question }}

@@ -1,0 +1,30 @@
+# {{ group.group_id }} (правило {{ group.rule }})
+
+| # | Файл | Статус | Размер | Изменён |
+|---|---|---|---|---|
+{% for f in files %}
+| {{ f.n }} | {{ f.path | md_cell }} | {{ f.status }} | {{ f.size }} | {{ f.modified_at[:19] }} |
+{% endfor %}
+{% for f in files if f.copies %}
+
+Точные копии {{ f.path }} (не индексируются): {{ f.copies | join(", ") }}
+{% endfor %}
+
+## Попарное сходство
+
+| Файл A | Файл B | Название | Содержимое |
+|---|---|---|---|
+{% for p in group.pairs %}
+| {{ p.a | md_cell }} | {{ p.b | md_cell }} | {{ "%.2f" | format(p.name_sim) }} | {{ "%.2f" | format(p.content_sim) }} |
+{% endfor %}
+
+## Начало текста
+
+{% for f in files %}
+**{{ f.n }}. {{ f.path }}**
+
+> {{ f.snippet }}
+{% if not loop.last %}
+
+{% endif %}
+{% endfor %}

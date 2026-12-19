@@ -1,0 +1,56 @@
+# Отбор документов {{ triage_id }}
+
+{% for key, value in header.items() %}
+- {{ key }}: `{{ value }}`
+{% endfor %}
+
+## Итог
+
+| Статус | Файлов |
+|---|---|
+{% for s in statuses %}
+| {{ s.status }} ({{ s.title }}) | {{ s.count }} |
+{% endfor %}
+| **всего** | {{ total }} |
+
+## По правилам
+
+| Правило | Статус | Файлов |
+|---|---|---|
+{% for r in rules %}
+| {{ r.rule | md_cell }} | {{ r.status }} | {{ r.count }} |
+{% endfor %}
+
+## Точные копии: {{ duplicates | length }}
+{% if duplicates %}
+
+В индекс идёт оригинал, копия становится его псевдонимом.
+
+| Копия | Оригинал |
+|---|---|
+{% for d in duplicates %}
+| {{ d.path | md_cell }} | {{ d.original | md_cell }} |
+{% endfor %}
+{% endif %}
+
+## Группы на ручной разбор: {{ group_count }}
+{% if groups %}
+
+| Группа | Правило | Файлов | Файлы |
+|---|---|---|---|
+{% for g in groups %}
+| {{ g.group_id }} | {{ g.rule | md_cell }} | {{ g.members | length }} | {{ g.members[:5] | join(", ") | md_cell }}{% if g.members | length > 5 %}, …{% endif %} |
+{% endfor %}
+
+Попарные оценки — в `groups.json`, {% if copy_files %}копии файлов — в `review/`{% else %}запустите без `--no-copy`, чтобы получить копии в `review/`{% endif %}. Заготовка решений — `decisions_template.toml`.
+{% endif %}
+{% if stale %}
+
+## Устаревшие ручные решения
+
+Файл изменился после решения, поэтому снова прошёл правила:
+
+{% for path in stale %}
+- {{ path }}
+{% endfor %}
+{% endif %}

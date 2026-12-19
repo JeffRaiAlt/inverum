@@ -1,0 +1,8 @@
+Источники:
+{% for s in sources %}
+[{{ s.n }}] {{ s.citation }}
+<<<
+{{ s.text }}
+>>>
+{% endfor %}
+Вопрос: {{ question }}

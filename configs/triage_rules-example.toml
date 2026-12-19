@@ -1,0 +1,64 @@
+# Образец правил отбора (docs/triage.md §4). Рабочий файл — configs/triage_rules.toml: скопируйте этот образец
+# и поправьте. Пока рабочего файла нет, действуют правила по умолчанию: temp-files и exact-copies.
+# Правила применяются сверху вниз; файл, получивший статус, дальше не рассматривается.
+# Ручные решения (configs/triage_decisions.toml) применяются раньше правил и перекрывают их.
+version = 1
+
+# Служебные хвосты в названии файла: вырезаются перед сравнением названий (§4.2).
+# Строка — отдельное слово, «re:…» — регулярное выражение. Строку можно не писать: тогда список
+# по умолчанию — DEFAULT_NAME_NOISE в src/inverum/triage/rules.py.
+name_noise = ["копия", "copy", "final", "финал", "новый", "new", "исправленный",
+              're:\(\d+\)', 're:\bv\d+\b', 're:\b(ред|редакция|версия|вер)\b\.?\s*[\d.]*']
+
+# Временные и служебные файлы: не индексировать
+[[rule]]
+id = "temp-files"
+type = "filename_pattern"
+patterns = ["~$*", "*.tmp", "Thumbs.db"]
+action = "skip"                 # skip | quarantine
+
+# Черновики: не индексировать
+[[rule]]
+id = "drafts"
+type = "filename_pattern"
+patterns = ["*черновик*", "*draft*"]
+action = "skip"
+
+# Точные копии (одинаковый sha256): оставить одну, ближе к корню папки
+[[rule]]
+id = "exact-copies"
+type = "exact_duplicate"
+action = "keep_one"
+
+# Файлы вне размеров: не индексировать
+[[rule]]
+id = "size"
+type = "file_size"
+min_bytes = 1                   # пустые файлы
+max_bytes = 104857600           # больше 100 МБ
+action = "skip"
+
+# Почти пустые после разбора (скан без текстового слоя): не индексировать
+[[rule]]
+id = "empty"
+type = "too_little_text"
+min_chars = 200
+action = "skip"
+
+# Версии одного документа: похожи и название, и содержимое — группа в карантин до ручного решения
+[[rule]]
+id = "versions"
+type = "similar_group"
+mode = "both"                   # both — название и содержимое; name — только название; content — только содержимое
+name_similarity = 0.90          # доля совпадения названий после нормализации, 0..1
+content_similarity = 0.60       # точный Жаккар по шинглам из 5 слов, 0..1
+action = "quarantine"
+
+# Переименованные копии: почти одинаковое содержимое при разных названиях
+[[rule]]
+id = "renamed-copies"
+type = "similar_group"
+mode = "content"
+content_similarity = 0.90
+action = "quarantine"
+enabled = true                  # false — правило выключено, но остаётся в файле

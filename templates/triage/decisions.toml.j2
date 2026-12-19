@@ -1,0 +1,25 @@
+# Заготовка ручных решений. Перенесите нужное в файл решений (triage.decisions в конфиге).
+# В каждой группе переместите строку действующей версии из drop в keep.
+# Если файлы группы — разные документы, замените группу на [[separate]] с files = [ … ].
+version = 1
+{% for g in groups %}
+
+# {{ g.group_id }}, правило {{ g.rule | one_line }}
+[[group]]
+{% for key, files in [("keep", g.keep), ("drop", g.drop)] %}
+{{ key }} = [
+{% for f in files %}
+  { path = {{ f.path | toml_str }}, sha256 = {{ f.sha256 | toml_str }} },  # {{ f.modified_at[:10] }}, {{ f.size }}
+{% endfor %}
+]
+{% endfor %}
+note = ""
+{% endfor %}
+{% for d in loose %}
+
+# карантин по правилу {{ d.rule | one_line }}: {{ d.reason | one_line }}
+[[file]]
+path = {{ d.rel_path | toml_str }}
+sha256 = {{ d.sha256 | toml_str }}
+status = "drop"   # keep — оставить
+{% endfor %}
