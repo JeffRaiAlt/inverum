@@ -132,3 +132,13 @@ def test_env_variables() -> None:
     assert cfg.source.root == Path("docs")
     assert cfg.external.wikipedia.base_url == "https://ru.wikipedia.org/w/api.php"
     assert cfg.external.tools == plain.external.tools  # EXTERNAL_ENABLED не меняет набор инструментов
+
+
+def test_retry_pauses_fit_ask_limit() -> None:
+    """Все паузы между повторами LLM вместе не дольше лимита ответа /ask (60 с); первая пауза — не больше потолка."""
+    base = {"source": {"root": "."}}
+    AppConfig.model_validate({**base, "llm": {"retries": 3, "retry_max_delay_s": 20}})  # 60 с — ещё можно
+    with pytest.raises(ValueError, match="лимита"):
+        AppConfig.model_validate({**base, "llm": {"retries": 4, "retry_max_delay_s": 20}})
+    with pytest.raises(ValueError, match="retry_delay_s"):
+        AppConfig.model_validate({**base, "llm": {"retry_delay_s": 10, "retry_max_delay_s": 5}})

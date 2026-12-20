@@ -152,23 +152,27 @@ def as_set_option(key: str, value: Any) -> str:
 # ---------- выбор папки ----------
 
 
-def folder_view(path: Path, count: Any) -> dict[str, Any]:
+def folder_view(path: Path, count: Any, root: Path | None = None) -> dict[str, Any]:
     """Папка для выбора в интерфейсе: подпапки, родитель, диски и сколько в ней документов.
-    ``count(path)`` — сколько файлов возьмёт коннектор: ``(число, обойдена ли папка целиком)``.
+    ``count(path)`` — сколько файлов возьмёт коннектор: ``(число, обойдена ли папка целиком)``;
+    ``count = None`` — не считать (дерево папок раскрывает узел: нужны только подпапки).
     Скрытые и системные папки («.git», «$Recycle.Bin») и папки без доступа не показываются."""
     path = path.expanduser().resolve()
     if not path.is_dir():
         raise FileNotFoundError(f"папка не найдена: {path}")
     try:
-        folders = sorted((p.name for p in path.iterdir() if _visible(p)), key=str.lower)
+        folders = sorted(
+            (p.name for p in path.iterdir() if _visible(p) and (root is None or not p.is_symlink())),
+            key=str.lower,
+        )
     except OSError as e:
         raise FileNotFoundError(f"нет доступа к папке {path}: {type(e).__name__}") from None
-    documents, complete = count(path)
+    documents, complete = count(path) if count else (None, True)
     return {
         "path": str(path),
-        "parent": str(path.parent) if path.parent != path else None,
+        "parent": str(path.parent) if path.parent != path and path != root else None,
         "folders": folders,
-        "roots": os.listdrives() if hasattr(os, "listdrives") else ["/"],  # диски Windows; иначе корень
+        "roots": [str(root)] if root else (os.listdrives() if hasattr(os, "listdrives") else ["/"]),
         "documents": documents,
         "complete": complete,
     }
@@ -212,10 +216,11 @@ def create_router(state: Any) -> APIRouter:
         return state.index_view()
 
     @router.get("/folders")
-    def folders(path: str | None = None) -> dict[str, Any]:
-        """Подпапки для выбора папки документов на машине сервиса; без ``path`` — текущая папка документов."""
+    def folders(path: str | None = None, count: bool = True) -> dict[str, Any]:
+        """Подпапки для выбора папки документов на машине сервиса; без ``path`` — текущая папка документов.
+        ``count=false`` — без подсчёта документов (``documents = null``): быстро, для раскрытия дерева."""
         try:
-            return state.folder_view(path)
+            return state.folder_view(path, count)
         except FileNotFoundError as e:
             raise HTTPException(404, str(e)) from None
 
@@ -237,6 +242,12 @@ def create_router(state: Any) -> APIRouter:
             raise HTTPException(409, str(e)) from None
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+
+    @router.post("/llm/check")
+    def check_llm() -> dict[str, Any]:
+        """Проверить подключение к LLM коротким запросом с текущими настройками [llm]: ok, время, ответ модели
+        или вид сбоя, причина и что проверить. Сбой LLM — не ошибка запроса: ответ 200 с ok = false."""
+        return state.check_llm()
 
     @router.get("/eval")
     def eval_status() -> dict[str, Any]:

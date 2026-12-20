@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator, model_validator
 
 from inverum.core.errors import ConfigError
 from inverum.core.hashing import stable_hash
@@ -27,6 +27,9 @@ def hidden(default: Any) -> Any:
 
 def is_hidden(field: Any) -> bool:
     return isinstance(field.json_schema_extra, dict) and bool(field.json_schema_extra.get("hidden"))
+
+
+ASK_LIMIT_S = 60  # лимит времени ответа POST /ask по контракту, секунды
 
 
 class Section(BaseModel):
@@ -158,8 +161,26 @@ class LLMConfig(Section):
     # "none" выключает рассуждение у thinking-моделей (qwen3.5 и др.): иначе оно съедает max_tokens и
     # минуты задержки. None — поле не передаётся (для API, которые его не знают).
     reasoning_effort: str | None = "none"
+    # рассуждение у GLM (z.ai) и DeepSeek выключается не reasoning_effort, а полем thinking = {"type": "disabled"};
+    # None — поле не передаётся (OpenAI, Ollama)
+    thinking: Literal["enabled", "disabled"] | None = None
     timeouts: TimeoutsConfig = TimeoutsConfig()
-    retries: int = 2
+    # повторы при сетевой ошибке, таймауте, 429 и 5xx: пауза перед повтором i — retry_delay_s × 2^(i-1),
+    # не больше retry_max_delay_s; при 429 с Retry-After — сколько просит провайдер, но не больше потолка
+    retries: int = Field(default=2, ge=0)
+    retry_delay_s: float = Field(default=0.5, ge=0)
+    retry_max_delay_s: float = Field(default=8, ge=0)
+
+    @model_validator(mode="after")
+    def _pauses_fit(self) -> LLMConfig:
+        """Все паузы между повторами вместе — не дольше лимита ответа /ask по контракту."""
+        if self.retry_delay_s > self.retry_max_delay_s:
+            raise ValueError("retry_delay_s не может быть больше retry_max_delay_s")
+        worst = self.retries * self.retry_max_delay_s  # потолок: Retry-After ограничен им же
+        if worst > ASK_LIMIT_S:
+            raise ValueError(f"паузы между повторами до {worst:g} с (retries × retry_max_delay_s) — больше лимита "
+                             f"ответа /ask {ASK_LIMIT_S} с: уменьшите retries или retry_max_delay_s")  # fmt: skip
+        return self
 
 
 class RerankConfig(Section):
@@ -243,6 +264,7 @@ class ServeConfig(Section):
     host: str = "127.0.0.1"
     port: int = 8000
     ui: bool = True  # интерфейс /ui (нужна группа зависимостей ui)
+    restrict_folders: bool = False  # ограничить выбор папки каталогом source.root и запоминать выбор
 
 
 # ---------- eval ----------

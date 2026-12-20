@@ -1,0 +1,6 @@
+services:
+  inverum:
+    build:
+      args:
+        TORCH_BACKEND: cu132
+    gpus: all

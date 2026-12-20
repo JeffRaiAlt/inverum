@@ -12,7 +12,7 @@ from inverum.answer.answerer import Answerer
 from inverum.answer.planner import ExternalServices, Planner
 from inverum.answer.prompts import PromptTemplate
 from inverum.chunking.structural import StructuralChunker
-from inverum.core.config import AppConfig, env_value
+from inverum.core.config import AppConfig, LLMConfig, env_value
 from inverum.core.interfaces import (
     Chunker,
     Connector,
@@ -49,7 +49,12 @@ from inverum.ingest.sections import SectionDetector
 from inverum.llm.openai_compatible import OpenAICompatibleClient
 
 CONNECTORS: Registry[Connector] = Registry("коннектор")
-CONNECTORS.register("fs", lambda cfg: FsConnector(cfg.source.root, cfg.source.include, cfg.source.exclude))
+CONNECTORS.register(
+    "fs",
+    lambda cfg: FsConnector(
+        cfg.source.root, cfg.source.include, cfg.source.exclude, skip_links=cfg.serve.restrict_folders
+    ),
+)
 
 PDF_ENGINES: Registry[Parser] = Registry("движок PDF")
 PDF_ENGINES.register("pymupdf", lambda cfg: PdfParser(min_chars_per_page=cfg.ingest.pdf.min_chars_per_page))
@@ -108,7 +113,10 @@ LLM_CLIENTS.register(
         connect_timeout_s=cfg.llm.timeouts.connect_s,
         read_timeout_s=cfg.llm.timeouts.read_s,
         retries=cfg.llm.retries,
+        retry_delay_s=cfg.llm.retry_delay_s,
+        retry_max_delay_s=cfg.llm.retry_max_delay_s,
         reasoning_effort=cfg.llm.reasoning_effort,
+        thinking=cfg.llm.thinking,
     ),
 )
 
@@ -226,10 +234,20 @@ def make_planner(cfg: AppConfig, **parts: Any) -> Planner:
             temperature=0,
             timeout=cfg.llm.timeouts.read_s,
             max_retries=cfg.llm.retries,
-            extra_body={"reasoning_effort": cfg.llm.reasoning_effort} if cfg.llm.reasoning_effort else None,
+            extra_body=reasoning_fields(cfg.llm) or None,
         )
         return LangChainPlanner(chat=chat, routes=routes, **parts)
     return Planner(**parts)
+
+
+def reasoning_fields(llm: LLMConfig) -> dict[str, Any]:
+    """Поля запроса, которые выключают рассуждение: у разных провайдеров — разные. None — поле не передаётся."""
+    fields: dict[str, Any] = {}
+    if llm.reasoning_effort is not None:
+        fields["reasoning_effort"] = llm.reasoning_effort
+    if llm.thinking is not None:
+        fields["thinking"] = {"type": llm.thinking}
+    return fields
 
 
 @traced

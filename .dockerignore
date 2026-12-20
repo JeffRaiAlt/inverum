@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!pyproject.toml
+!README.md
+!src/
+!src/inverum/
+!src/inverum/**
+!configs/
+!configs/*.toml
+!prompts/
+!prompts/**
+!templates/
+!templates/**
+**/__pycache__/
+**/*.pyc
+configs/triage_decisions.toml
+configs/triage_rules.toml

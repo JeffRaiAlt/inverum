@@ -27,7 +27,15 @@ def format_answer(data: dict[str, Any]) -> str:
             link = f"[{title}]({s['url']})" if s.get("url") else title
             lines.append(f"- [{s['n']}] {link} — «{_short(s.get('excerpt', ''))}»")
     lines += format_tools(data.get("external_source", {}))
+    lines += format_llm_error((data.get("detail") or {}).get("llm_error"))
     return "\n".join([*lines, "", f"*Статус: {STATUS.get(data.get('status'), data.get('status'))}*"])
+
+
+def format_llm_error(error: dict[str, Any] | None) -> list[str]:
+    """Почему LLM не ответила: причина от провайдера и что проверить. Сбоя не было — пусто."""
+    if not error:
+        return []
+    return [f"\n**Причина:** {error['reason']}", f"*Что проверить:* {error['hint']}"]
 
 
 def format_tools(ext: dict[str, Any]) -> list[str]:

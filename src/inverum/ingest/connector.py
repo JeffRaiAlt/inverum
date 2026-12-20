@@ -19,10 +19,15 @@ def _matches(rel_path: str, pattern: str) -> bool:
 
 
 class FsConnector:
-    def __init__(self, root: Path, include: list[str], exclude: list[str]) -> None:
+    def __init__(self, root: Path, include: list[str], exclude: list[str], *, skip_links: bool = False) -> None:
         self.root = root
         self.include = include
         self.exclude = exclude
+        self.skip_links = skip_links
+
+    def _file(self, path: Path) -> bool:
+        # Ссылка внутри подключённой папки может вести к файлу за её пределами.
+        return not (self.skip_links and path.is_symlink()) and path.is_file()
 
     def wanted(self, rel_path: str) -> bool:
         """Берётся ли файл: подходит под ``include`` и не подходит под ``exclude``."""
@@ -35,7 +40,7 @@ class FsConnector:
         for path in self.root.rglob("*"):
             if seen >= limit:
                 return found, False
-            if path.is_file():
+            if self._file(path):
                 seen += 1
                 found += self.wanted(path.relative_to(self.root).as_posix())
         return found, True
@@ -44,7 +49,7 @@ class FsConnector:
         """Файлы в отсортированном порядке: одинаковый вход даёт одинаковый корпус."""
         if not self.root.is_dir():
             raise FileNotFoundError(f"папка источника не найдена: {self.root}")
-        paths = sorted(p for p in self.root.rglob("*") if p.is_file())
+        paths = sorted(p for p in self.root.rglob("*") if self._file(p))
         for path in paths:
             rel = path.relative_to(self.root).as_posix()
             if not self.wanted(rel):

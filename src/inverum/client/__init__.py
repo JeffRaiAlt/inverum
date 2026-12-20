@@ -66,9 +66,12 @@ class ApiClient:
     def index_info(self) -> dict[str, Any]:
         return self._call("GET", "/admin/index")
 
-    def folders(self, path: str | None = None) -> dict[str, Any]:
-        """Подпапки на машине сервиса; без ``path`` — текущая папка документов."""
-        return self._call("GET", "/admin/folders", params={"path": path} if path else None)
+    def folders(self, path: str | None = None, count: bool = True) -> dict[str, Any]:
+        """Подпапки на машине сервиса; без ``path`` — текущая папка документов; ``count=False`` — без подсчёта."""
+        params: dict[str, Any] = {"path": path} if path else {}
+        if not count:
+            params["count"] = "false"
+        return self._call("GET", "/admin/folders", params=params or None)
 
     def triage(self, data_dir: str | None = None) -> dict[str, Any]:
         """Отбор документов папки без индексации: итог и группы на разбор."""
@@ -89,6 +92,10 @@ class ApiClient:
         """Запуск оценки в фоне; ApiError со status 409 — оценка уже идёт."""
         body = {"self_check": self_check, "retrieval": retrieval, "answers": answers, "label": label or None}
         return self._call("POST", "/admin/eval", json=body)
+
+    def check_llm(self) -> dict[str, Any]:
+        """Короткий настоящий запрос к LLM с текущими настройками: ok, время ответа или причина сбоя."""
+        return self._call("POST", "/admin/llm/check")
 
     def eval_status(self) -> dict[str, Any]:
         return self._call("GET", "/admin/eval")

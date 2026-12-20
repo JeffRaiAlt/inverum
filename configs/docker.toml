@@ -1,0 +1,28 @@
+extends = "inverum.toml"
+run_name = "docker"
+
+[source]
+root = "/documents"
+
+[paths]
+index = "var/builds"
+
+[embedding]
+local_files_only = false
+
+[rerank]
+local_files_only = false
+
+#[llm]
+#base_url = "http://host.docker.internal:11434/v1"
+#base_url = "https://api.z.ai/api/paas/v4/"
+#model = "glm-4.7-flash"
+#base_url = "https://ws-c3xjyinejyytm3cd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+#model = "qwen3.8-max"
+
+
+[serve]
+host = "0.0.0.0"
+port = 8000
+ui = true
+restrict_folders = true

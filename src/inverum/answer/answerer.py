@@ -8,10 +8,10 @@ from inverum.answer.context import ContextBuilder, Source
 from inverum.answer.payload import AnswerPayload, BadPayload, parse_payload
 from inverum.answer.prompts import PromptTemplate
 from inverum.answer.validators import Validator, cited_numbers, misplaced_quotes
-from inverum.core.errors import LLMBadRequest, LLMUnavailable
+from inverum.core.errors import LLMBadRequest, LLMError, LLMUnavailable
 from inverum.core.hashing import sha1_text
 from inverum.core.interfaces import GenParams, LLMClient, Message
-from inverum.core.models import Answer, Citation, RefusalReason, ScoredChunk
+from inverum.core.models import Answer, Citation, LLMFailure, RefusalReason, ScoredChunk
 from inverum.core.observability import TraceRecorder, get_logger, traced
 
 log = get_logger(__name__)
@@ -69,9 +69,13 @@ class Answerer:
                 payload, repaired = self._fix_numbers(messages, payload, _texts(sources), s.set)
                 s.set(attempts=attempts + repaired, answerable=payload.answerable)
             except LLMUnavailable as e:
-                s.set(status="error", error=str(e))
-                failed = self._degraded(tid, hits, "llm_unavailable")
-            except (BadPayload, LLMBadRequest) as e:
+                s.set(status="error", error=str(e), kind=e.kind)
+                failed = self._degraded(tid, hits, "llm_unavailable", _failure(e))
+            except LLMBadRequest as e:  # провайдер отклонил запрос: ключ, модель, параметры
+                s.set(status="error", error=str(e), kind=e.kind)
+                failed = Answer(status="error", text=DEGRADED_TEXT, refusal_reason="llm_bad_output", hits=hits,
+                                llm_error=_failure(e), trace_id=tid)  # fmt: skip
+            except BadPayload as e:  # провайдер ответил, но не по схеме
                 s.set(status="error", error=str(e))
                 failed = Answer(
                     status="error", text=DEGRADED_TEXT, refusal_reason="llm_bad_output", hits=hits, trace_id=tid
@@ -186,9 +190,14 @@ class Answerer:
         return out
 
     @staticmethod
-    def _degraded(tid: str, hits: list[ScoredChunk], reason: str) -> Answer:
+    def _degraded(tid: str, hits: list[ScoredChunk], reason: str, error: LLMFailure | None = None) -> Answer:
         log.warning("answer_degraded", reason=reason)
-        return Answer(status="degraded", text=DEGRADED_TEXT, refusal_reason="llm_unavailable", hits=hits, trace_id=tid)
+        return Answer(status="degraded", text=DEGRADED_TEXT, refusal_reason="llm_unavailable", hits=hits,
+                      llm_error=error, trace_id=tid)  # fmt: skip
+
+
+def _failure(e: LLMError) -> LLMFailure:
+    return LLMFailure(kind=e.kind, reason=str(e), hint=e.hint)
 
 
 def _texts(sources: list[Source]) -> dict[int, str]:

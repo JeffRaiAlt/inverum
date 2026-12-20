@@ -110,6 +110,9 @@ def test_llm_unavailable_degrades() -> None:
     answerer, sink, _ = make([LLMUnavailable("connection refused")])
     answer = answerer.ask("Какой таймаут?")
     assert answer.status == "degraded" and answer.hits
+    assert answer.llm_error is not None  # причина и подсказка — для чата
+    assert (answer.llm_error.kind, answer.llm_error.reason) == ("connect", "connection refused")
+    assert "llm.base_url" in answer.llm_error.hint
     assert stages(sink) == ["retrieve", "context", "llm"]
     assert sink.traces[-1]["stages"][2]["status"] == "error"
 
@@ -193,6 +196,21 @@ def test_client_reasoning_effort() -> None:
     OpenAICompatibleClient("http://llm/v1", "m").complete(MSG, GenParams())
     sent = [json.loads(c.request.content) for c in route.calls]
     assert sent[0]["reasoning_effort"] == "none" and "reasoning_effort" not in sent[1]
+    assert "thinking" not in sent[0] and "thinking" not in sent[1]
+
+
+@respx.mock
+def test_client_thinking_disabled() -> None:
+    """GLM (z.ai) не учитывает reasoning_effort: рассуждение выключает поле thinking. Те же поля — у LangChain."""
+    from inverum.core.config import LLMConfig
+    from inverum.pipeline.factory import reasoning_fields
+
+    route = respx.post("http://llm/v1/chat/completions").mock(return_value=httpx.Response(200, json=OK))
+    OpenAICompatibleClient("http://llm/v1", "m", thinking="disabled").complete(MSG, GenParams())
+    assert json.loads(route.calls[0].request.content)["thinking"] == {"type": "disabled"}
+    cfg = LLMConfig(thinking="disabled")
+    assert reasoning_fields(cfg) == {"reasoning_effort": "none", "thinking": {"type": "disabled"}}
+    assert reasoning_fields(LLMConfig(reasoning_effort=None)) == {}
 
 
 @respx.mock
@@ -232,3 +250,48 @@ def test_client_timeout_is_unavailable() -> None:
     with pytest.raises(LLMUnavailable):
         OpenAICompatibleClient("http://llm/v1", "m", retries=1).complete(MSG, GenParams())
     assert route.call_count == 2
+
+
+@respx.mock
+def test_client_pauses_grow_and_follow_retry_after() -> None:
+    """Пауза перед повтором удваивается от retry_delay_s; Retry-After провайдера при 429 важнее, но не дольше
+    retry_max_delay_s."""
+    url = "http://llm/v1/chat/completions"
+    pauses: list[float] = []
+    client = OpenAICompatibleClient("http://llm/v1", "m", retries=3, retry_delay_s=0.5, retry_max_delay_s=1.5,
+                                    sleep=pauses.append)  # fmt: skip
+    respx.post(url).mock(side_effect=[httpx.Response(503)] * 3 + [httpx.Response(200, json=OK)])
+    client.complete(MSG, GenParams())
+    assert pauses == [0.5, 1.0, 1.5]  # 0,5 -> 1 -> 2, но потолок 1,5
+
+    pauses.clear()
+    respx.post(url).mock(side_effect=[httpx.Response(429, headers={"Retry-After": "1"}),
+                                      httpx.Response(429, headers={"Retry-After": "120"}),
+                                      httpx.Response(200, json=OK)])  # fmt: skip
+    client.complete(MSG, GenParams())
+    assert pauses == [1.0, 1.5]  # как просит провайдер; 120 с — не дольше потолка
+
+
+@respx.mock
+def test_client_error_kinds_without_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Вид сбоя определяет подсказку пользователю; ключ API в причину не попадает, даже если провайдер его вернул."""
+    monkeypatch.setenv("TEST_LLM_KEY", "sk-secret-123")
+    url = "http://llm/v1/chat/completions"
+
+    def fail(response: httpx.Response | Exception, retries: int = 0) -> LLMBadRequest | LLMUnavailable:
+        respx.post(url).mock(side_effect=[response] * (retries + 1))
+        client = OpenAICompatibleClient("http://llm/v1", "m", api_key_env="TEST_LLM_KEY", retries=retries,
+                                        sleep=lambda s: None)  # fmt: skip
+        with pytest.raises((LLMBadRequest, LLMUnavailable)) as e:
+            client.complete(MSG, GenParams(json_mode=False))
+        return e.value
+
+    auth = fail(httpx.Response(401, text="Invalid key sk-secret-123 (Authorization: Bearer sk-secret-123)"))
+    assert isinstance(auth, LLMBadRequest) and auth.kind == "auth" and "LLM_API_KEY" in auth.hint
+    assert "sk-secret-123" not in str(auth) and str(auth).startswith("HTTP 401: Invalid key ***")
+    assert fail(httpx.Response(404, text="model not found")).kind == "not_found"
+    assert fail(httpx.Response(429), retries=1).kind == "rate_limit"
+    assert fail(httpx.Response(502), retries=1).kind == "server"
+    assert fail(httpx.ConnectError("refused")).kind == "connect"
+    assert fail(httpx.ConnectTimeout("slow connect")).kind == "connect"
+    assert fail(httpx.ReadTimeout("slow model")).kind == "timeout"

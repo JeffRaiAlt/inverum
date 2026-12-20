@@ -127,8 +127,13 @@ min_score = 0.03                          # порог отказа без LLM: 
 
 [llm]
 # type = "openai_compatible"              # клиент OpenAI-совместимого API; скрыто: вариант пока один
-base_url = "http://localhost:11434/v1"    # адрес API (LLM_BASE_URL): Ollama, vLLM, корпоративный шлюз
-model = "qwen3.5:9b"                     # модель (LLM_MODEL)
+#base_url = "http://localhost:11434/v1"    # адрес API (LLM_BASE_URL): Ollama, vLLM, корпоративный шлюз
+#model = "qwen3.5:9b"                     # модель (LLM_MODEL)
+#base_url = "https://api.z.ai/api/paas/v4/"
+#model = "glm-4.7-flash"
+base_url = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+model = "qwen3.8-max"
+
 api_key_env = "LLM_API_KEY"               # переменная окружения (.env) с ключом API: в конфиг и артефакты ключ не попадает;
                                           # для локальной Ollama переменная может быть пустой
 max_tokens = 4000                         # предел длины ответа LLM, токенов
@@ -136,8 +141,13 @@ temperature = 0.0                         # 0 — самый воспроизв�
 seed = 42                                 # зерно генерации (если сервер поддерживает)
 reasoning_effort = "none"                 # рассуждение thinking-моделей: none — выключено (иначе съедает max_tokens);
                                           # low | medium | high; не передавать поле (API его не знает): --set llm.reasoning_effort=null
+thinking = "disabled"                     # рассуждение GLM (z.ai) и DeepSeek: они не учитывают reasoning_effort;
+                                          # enabled | disabled; не передавать поле: --set llm.thinking=null
 timeouts = { connect_s = 5, read_s = 60 }  # таймауты соединения и ожидания ответа, секунды
-retries = 2                               # повторы при сетевой ошибке, 429 и 5xx
+retries = 5                               # повторы при сетевой ошибке, 429 и 5xx; z.ai часто отвечает 429 (перегружен)
+retry_delay_s = 1                         # пауза перед первым повтором, секунды; дальше удваивается: 1, 2, 4, 8, 8
+retry_max_delay_s = 8                     # потолок паузы, секунды; Retry-After провайдера (429) — тоже не дольше;
+                                          # retries × retry_max_delay_s — не больше лимита ответа /ask (60 с)
 
 [answer]
 prompt = "prompts/answer/v4"              # каталог шаблона промпта
@@ -190,6 +200,7 @@ timeout_s = 5                             # на обращение к ЦБ, с�
 currencies = { USD = ["доллар", "доллара", "долларов", "долларах", "долл", "$"], CNY = ["юань", "юаня", "юаней", "юанях", "¥"], EUR = ["евро", "€"] }
 
 [serve]
+restrict_folders = false                  # true — выбирать только внутри source.root и помнить папку после индексации
 host = "127.0.0.1"                        # адрес HTTP-сервиса; 0.0.0.0 — доступ с других машин
 port = 8000                               # порт (PORT)
 ui = true                                 # интерфейс http://127.0.0.1:8000/ui: чат и администрирование; нужна группа зависимостей ui

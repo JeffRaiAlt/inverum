@@ -19,14 +19,14 @@ from pydantic import BaseModel, Field
 
 from inverum import SLOGAN
 from inverum.core.config import BUILD_SECTIONS, AppConfig, config_chain
-from inverum.core.errors import BuildNotFound, RagError
-from inverum.core.interfaces import Embedder, LLMClient, Reranker
+from inverum.core.errors import LLM_HINTS, BuildNotFound, LLMError, RagError
+from inverum.core.interfaces import Embedder, GenParams, LLMClient, Message, Reranker
 from inverum.core.models import Mode
 from inverum.core.observability import TraceSink, get_logger, read_traces, traced, utc_now
 from inverum.experimental.highlight import Highlighter
 from inverum.experimental.metadata_filter import FiltersDisabled, SearchFilter
 from inverum.pipeline import admin, factory
-from inverum.pipeline.artifacts import read_documents, read_json
+from inverum.pipeline.artifacts import read_documents, read_json, write_json
 from inverum.pipeline.build import Builder
 from inverum.pipeline.contract import ask_view, doc_id_collisions, external_status, retrieved_view
 from inverum.pipeline.runtime import Runtime, resolve_build
@@ -76,6 +76,8 @@ class ServiceState:
         config_path: Path | None = None,
     ) -> None:
         self.start_cfg = cfg  # конфиг запуска: DATA_DIR из окружения — каталог по умолчанию для POST /index
+        self.folder_root = Path(cfg.source.root).resolve() if cfg.serve.restrict_folders else None
+        self.selection_path = cfg.paths.var / "selected-folder.json"
         self.base_cfg = cfg  # конфиг запуска с изменениями из /admin/config
         self.cfg = cfg  # конфиг текущего индекса (после /index с data_dir — другой каталог)
         self.overrides: dict[str, Any] = {}  # изменения настроек через /admin/config
@@ -99,21 +101,32 @@ class ServiceState:
         embedder = factory.make_embedder(cfg)
         llm = factory.make_llm(cfg)
         reranker = factory.make_reranker(cfg)
+        state = cls(cfg, embedder=embedder, llm=llm, reranker=reranker, config_path=config_path)
+        if state.folder_root is not None:
+            # Первый запуск не должен хешировать все коллекции в подключённой папке.
+            try:
+                selected = read_json(state.selection_path)["folder"]
+                cfg = state._with_root(selected)
+            except (OSError, ValueError, KeyError, TypeError):
+                return state
+            state.cfg = cfg
         try:
-            runtime = Runtime(cfg, resolve_build(cfg, None), llm=llm, embedder=embedder, reranker=reranker)
+            state.runtime = Runtime(cfg, resolve_build(cfg, None), llm=llm, embedder=embedder, reranker=reranker)
         except (BuildNotFound, FileNotFoundError) as e:
             log.info("index_not_ready", reason=str(e))
-            runtime = None
-        return cls(cfg, runtime, embedder=embedder, llm=llm, reranker=reranker, config_path=config_path)
+        return state
 
     def _with_root(self, data_dir: str | None) -> AppConfig:
         """Конфиг для папки документов из запроса; пусто — папка запуска (DATA_DIR)."""
         cfg = self.base_cfg
-        if data_dir:
-            cfg = cfg.model_copy(update={"source": cfg.source.model_copy(update={"root": Path(data_dir)})})
-        if not Path(cfg.source.root).is_dir():
-            raise FileNotFoundError(f"каталог с документами не найден: {cfg.source.root}")
-        return cfg
+        path = Path(data_dir).expanduser() if data_dir else Path(cfg.source.root)
+        if self.folder_root is not None:
+            path = (self.folder_root / path).resolve()
+            if not path.is_relative_to(self.folder_root):
+                raise FileNotFoundError(f"Выберите папку внутри {self.folder_root}")
+        if not path.is_dir():
+            raise FileNotFoundError(f"каталог с документами не найден: {path}")
+        return cfg.model_copy(update={"source": cfg.source.model_copy(update={"root": path})})
 
     @traced
     def reindex(self, data_dir: str | None) -> dict[str, Any]:
@@ -125,6 +138,9 @@ class ServiceState:
             result = Builder(cfg, embedder=self.embedder).build()
             runtime = Runtime(cfg, result.paths, llm=self.llm, embedder=self.embedder, reranker=self.reranker,
                               trace_sink=self.trace_sink)  # fmt: skip
+            if self.folder_root is not None:
+                relative = Path(cfg.source.root).relative_to(self.folder_root)
+                write_json(self.selection_path, {"folder": relative.as_posix()})
             self.cfg, self.runtime = cfg, runtime
             elapsed = time.perf_counter() - t0
         collisions = doc_id_collisions(read_documents(result.paths))
@@ -173,14 +189,14 @@ class ServiceState:
             "reindex_needed": any(getattr(built, s) != getattr(self.cfg, s) for s in BUILD_SECTIONS),
         }
 
-    def folder_view(self, path: str | None) -> dict[str, Any]:
-        start = Path(path) if path else Path((self.runtime.cfg if self.runtime else self.base_cfg).source.root)
+    def folder_view(self, path: str | None, count_documents: bool = True) -> dict[str, Any]:
+        start = Path(self._with_root(path or str(self.cfg.source.root)).source.root)
 
         def count(folder: Path) -> tuple[int, bool]:
             cfg = self.base_cfg.model_copy(update={"source": self.base_cfg.source.model_copy(update={"root": folder})})
             return factory.make_connector(cfg).count(FOLDER_SCAN_LIMIT)
 
-        return admin.folder_view(start, count)
+        return admin.folder_view(start, count if count_documents else None, root=self.folder_root)
 
     @traced
     def triage(self, data_dir: str | None) -> dict[str, Any]:
@@ -207,7 +223,7 @@ class ServiceState:
 
         rt = self.runtime
         if rt is None:
-            return {"index_ready": False, "data_dir": str(self.base_cfg.source.root)}
+            return {"index_ready": False, "data_dir": str(self.cfg.source.root)}
         report = rt.paths.root / "ingest_report.json"
         summary = read_json(report).get("summary") if report.exists() else None
         return {
@@ -247,6 +263,28 @@ class ServiceState:
 
         threading.Thread(target=work, name="eval", daemon=True).start()
         return dict(job)
+
+    @traced
+    def check_llm(self) -> dict[str, Any]:
+        """Проверка подключения к LLM настоящим коротким запросом: /models отвечает и тогда, когда модель
+        не скачана или ключ не даёт права на генерацию. Сбой — вид, причина без ключа API и что проверить."""
+        llm, cfg = self.llm, self.cfg.llm
+        head = {"model": cfg.model, "base_url": cfg.base_url}
+        if llm is None:
+            return {**head, "ok": False, "kind": "connect", "reason": "LLM не настроена", "hint": LLM_HINTS["connect"]}
+        messages = [Message("system", "Ответь одним словом: ok."), Message("user", "Проверка связи.")]
+        try:
+            result = llm.complete(messages, GenParams(max_tokens=16, json_mode=False))
+        except LLMError as e:
+            return {**head, "ok": False, "kind": e.kind, "reason": str(e), "hint": e.hint}
+        return {
+            **head,
+            "ok": True,
+            "answered_by": result.model,
+            "ms": result.latency_ms,
+            "reply": result.text[:80],
+            "finish_reason": result.finish_reason,
+        }  # length при пустом ответе — токены ушли на рассуждение
 
     def _eval_runtime(self) -> Runtime:
         rt = self.runtime

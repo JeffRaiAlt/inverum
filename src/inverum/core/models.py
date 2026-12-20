@@ -97,6 +97,14 @@ AnswerStatus = Literal["answered", "refused", "degraded", "error"]
 RefusalReason = Literal["no_relevant_context", "low_relevance", "not_in_sources", "llm_unavailable", "llm_bad_output"]
 
 
+class LLMFailure(_Frozen):
+    """Почему LLM не ответила: вид сбоя, причина от провайдера (без ключа API) и что проверить."""
+
+    kind: str  # inverum.core.errors.LLMErrorKind
+    reason: str
+    hint: str
+
+
 class Answer(_Frozen):
     status: AnswerStatus
     text: str | None = None
@@ -106,6 +114,7 @@ class Answer(_Frozen):
     checks: dict[str, str] = {}  # имя валидатора -> ok | fail: причина
     route: Literal["llm", "search"] = "llm"  # search — только экспериментальный режим auto
     external: ExternalReport | None = None  # None — наружу не обращались
+    llm_error: LLMFailure | None = None  # сбой провайдера LLM: показывается пользователю в чате
     trace_id: str
     timings_ms: dict[str, int] = Field(default_factory=dict)
 

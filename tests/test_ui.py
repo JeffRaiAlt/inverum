@@ -102,6 +102,23 @@ def test_ui_talks_to_api_only(client: TestClient) -> None:
     assert tools[2] == '- cbr_rate — использован в ответе · отправлено: `{"currency": "CNY", "date": "2026-12-10"}`'
     assert chat.format_tools({"used": False, "status": "disabled"}) == []  # инструменты не настроены
 
+    # сбой LLM: причина от провайдера и что проверить; без сбоя — ничего
+    error = {"kind": "auth", "reason": "HTTP 401: invalid key", "hint": "проверьте LLM_API_KEY"}
+    assert chat.format_llm_error(error) == [
+        "\n**Причина:** HTTP 401: invalid key",
+        "*Что проверить:* проверьте LLM_API_KEY",
+    ]
+    assert chat.format_llm_error(None) == []
+
+    # проверка LLM: FakeLLMClient отвечает — ok, время и ответ модели
+    check = api.check_llm()
+    assert check["ok"] is True and check["answered_by"] == "fake"
+    assert settings.describe_llm_check(check).startswith("**LLM отвечает:**")
+    failed = {"ok": False, "model": "m", "base_url": "u", "reason": "HTTP 401", "hint": "ключ"}
+    assert "**Причина:** HTTP 401" in settings.describe_llm_check(failed)
+    thinking = {"ok": True, "model": "m", "base_url": "u", "ms": 9, "reply": "", "finish_reason": "length"}
+    assert "текст пустой" in settings.describe_llm_check(thinking)  # токены ушли на рассуждение
+
     fields = api.config()["fields"]
     values = [settings.to_ui(f) for f in fields]
     assert settings.changed(fields, values) == {}  # без правок — без изменений
@@ -111,7 +128,8 @@ def test_ui_talks_to_api_only(client: TestClient) -> None:
 
 
 def _proxy(client: TestClient, request: httpx.Request) -> httpx.Response:
-    r = client.request(request.method, request.url.path, content=request.content, headers=dict(request.headers))
+    url = request.url.raw_path.decode()  # путь со строкой запроса (?path=…&count=false)
+    r = client.request(request.method, url, content=request.content, headers=dict(request.headers))
     return httpx.Response(r.status_code, content=r.content, headers=r.headers)
 
 
@@ -184,6 +202,47 @@ def test_folders_lists_subfolders_and_counts_documents(client: TestClient, datas
     assert client.get("/admin/folders", params={"path": str(dataset / "нет")}).status_code == 404
 
 
+def test_mounted_folder_selection_and_restart(dataset: Path, tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, dataset, serve={"ui": False, "restrict_folders": True})
+    state = ServiceState.start(cfg)
+    api = TestClient(create_app(state))
+    root = api.get("/admin/folders").json()
+    assert root["parent"] is None and root["roots"] == [str(dataset.resolve())]
+    assert root["folders"] == ["Кадры"]
+    assert api.get("/admin/folders", params={"path": "Кадры"}).json()["documents"] == 1
+    assert api.get("/admin/folders", params={"path": ".."}).status_code == 404
+    assert api.post("/admin/triage", json={"data_dir": str(tmp_path)}).status_code == 404
+    assert api.post("/index", json={"data_dir": "../"}).status_code == 400
+    assert not state.selection_path.exists()
+    result = api.post("/index", json={"data_dir": "Кадры"}).json()
+    assert result["documents_indexed"] == 1
+    assert api.post("/index", json={"data_dir": "missing"}).status_code == 400
+    restored = ServiceState.start(cfg)
+    assert restored.runtime is not None
+    assert restored.folder_view(None)["path"] == str((dataset / "Кадры").resolve())
+    assert restored.runtime.documents == 1
+    state.selection_path.write_text('{"folder": ".."}', encoding="utf-8")
+    reset = ServiceState.start(cfg)
+    assert reset.runtime is None and reset.folder_view(None)["path"] == str(dataset.resolve())
+
+
+def test_mounted_folder_ignores_external_symlinks(dataset: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file.docx").touch()
+    try:
+        (dataset / "link").symlink_to(outside, target_is_directory=True)
+        (dataset / "link.docx").symlink_to(outside / "file.docx")
+    except OSError:
+        pytest.skip("Создание символьных ссылок недоступно")
+    cfg = make_config(tmp_path, dataset, serve={"restrict_folders": True})
+    state = ServiceState(cfg)
+    view = state.folder_view(None)
+    assert "link" not in view["folders"] and view["documents"] == 4
+    with pytest.raises(FileNotFoundError):
+        state.folder_view("link")
+
+
 def test_folder_count_stops_at_limit(dataset: Path) -> None:
     from inverum.ingest.connector import FsConnector
 
@@ -216,17 +275,33 @@ def test_triage_tab_formats_report() -> None:
     assert "| 0.90 | — |" in text  # сходство текста не посчитано
 
 
-def test_folder_choices_go_up_down_and_to_drives() -> None:
+def test_folder_tree_lists_service_folders(client: TestClient, dataset: Path) -> None:
+    """Дерево папок — стандартный FileExplorer, но подпапки ему отдаёт сервис (без подсчёта документов);
+    «.» — пункт «выбрать саму папку», в выбранный путь не попадает."""
     pytest.importorskip("gradio")
+    from gradio.components.file_explorer import FileExplorerData
+
+    from inverum.client import ApiClient
     from inverum.ui import folder_picker
+
+    assert client.get("/admin/folders", params={"count": "false"}).json()["documents"] is None
+    api = ApiClient("http://test", transport=httpx.MockTransport(lambda r: _proxy(client, r)))
+    tree = folder_picker.folder_tree(api)
+    assert tree.server_fns == [tree.ls] and all(r["type"] == "folder" for r in tree.ls([]))  # верх — диски
+
+    node = tree.postprocess(str(dataset.resolve())).root[0]  # путь -> узел, отмечен «.» внутри папки
+    assert node[-1] == "." and folder_picker.join(node[:-1]) == str(dataset.resolve())
+    assert [f["name"] for f in tree.ls(node[:-1])] == ["Кадры"]
+    assert tree.ls([*node[:-1], "нет"]) == []  # папки нет — узел просто не раскрывается
+    assert tree.preprocess(FileExplorerData(root=[node])) == str(dataset.resolve())
+    assert tree.preprocess(FileExplorerData(root=[])) is None  # отметку сняли
+
+    # корень — диск или разрешённый корень (serve.restrict_folders): он один сегмент узла
+    assert folder_picker.split("D:\\docs\\HR", ["C:\\", "D:\\"]) == ["D:\\", "docs", "HR"]
+    assert folder_picker.split("C:\\data\\docs\\HR", ["C:\\data\\docs"]) == ["C:\\data\\docs", "HR"]
+    assert folder_picker.split("C:\\data\\docs", ["C:\\data\\docs"]) == ["C:\\data\\docs"]
 
     view = {"path": "D:\\docs", "parent": "D:\\", "folders": ["HR"], "roots": ["C:\\", "D:\\"], "documents": 5,
             "complete": True}  # fmt: skip
-    assert folder_picker.choices(view) == [
-        (folder_picker.UP, "D:\\"),
-        ("📁 HR", "D:\\docs\\HR"),
-        ("💽 C:\\", "C:\\"),
-        ("💽 D:\\", "D:\\"),
-    ]
     assert "**5**" in folder_picker.describe(view)
     assert "не меньше 5" in folder_picker.describe({**view, "complete": False})

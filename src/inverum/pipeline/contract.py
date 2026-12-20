@@ -95,9 +95,13 @@ def ask_view(answer: Answer, cfg: AppConfig, mode: Mode) -> dict[str, Any]:
             "reason": answer.refusal_reason,
             "checks": answer.checks,
             "route": answer.route,  # search — ответ фрагментом без LLM (режим auto)
+            # сбой провайдера LLM: вид, причина без ключа API, что проверить
+            "llm_error": answer.llm_error.model_dump() if answer.llm_error else None,
         },
         "trace_id": answer.trace_id,
     }
     if status == "error":
-        view["error_message"] = answer.refusal_reason or answer.text or "ошибка"
+        failure = answer.llm_error
+        view["error_message"] = (f"{failure.reason} — {failure.hint}" if failure
+                                 else answer.refusal_reason or answer.text or "ошибка")  # fmt: skip
     return view

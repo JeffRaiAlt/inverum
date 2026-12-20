@@ -159,7 +159,7 @@ def test_service_llm_down(tmp_path: Path, dataset: Path) -> None:
 
     cfg = make_config(tmp_path, dataset)
     paths = Builder(cfg).build().paths
-    down = FakeLLMClient([LLMUnavailable("connection refused")], healthy=False)
+    down = FakeLLMClient([LLMUnavailable("ConnectError: connection refused")], healthy=False)
     runtime = Runtime(cfg, paths, llm=down, trace_sink=MemoryTraceSink())
     client = TestClient(create_app(ServiceState(cfg, runtime)))
     assert client.get("/ready").json()["llm"]["available"] is False
@@ -167,6 +167,13 @@ def test_service_llm_down(tmp_path: Path, dataset: Path) -> None:
     assert answer.status_code == 200
     body = answer.json()
     assert body["status"] == "error" and body["retrieved"] and body["error_message"]
+    # причина от провайдера и что проверить — в ответе, их показывает чат
+    error = body["detail"]["llm_error"]
+    assert error == {"kind": "connect", "reason": "ConnectError: connection refused", "hint": error["hint"]}
+    assert body["error_message"] == f"ConnectError: connection refused — {error['hint']}"
+    # проверка подключения: настоящий запрос, сбой — 200 с ok = false и той же подсказкой
+    check = client.post("/admin/llm/check").json()
+    assert check["ok"] is False and check["kind"] == "connect" and check["hint"] == error["hint"]
 
 
 def test_describe_components(tmp_path: Path, dataset: Path) -> None:

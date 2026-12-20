@@ -63,6 +63,18 @@ def describe(view: dict[str, Any]) -> str:
     return "\n\n".join(lines)
 
 
+def describe_llm_check(r: dict[str, Any]) -> str:
+    """Итог проверки LLM: модель ответила (за сколько и что) или почему нет."""
+    where = f"`{r['model']}` @ `{r['base_url']}`"
+    if r["ok"] and r["reply"].strip():
+        return f"**LLM отвечает:** {where} · {r['ms']} мс · ответ: «{r['reply'].strip()}»"
+    if r["ok"]:  # связь есть, но текста нет: обычно модель потратила все токены на рассуждение
+        return (f"**LLM отвечает, но текст пустой:** {where} · {r['ms']} мс · finish_reason = "
+                f"`{r.get('finish_reason')}`  \n*Что проверить:* модель рассуждает вместо ответа — "
+                "llm.reasoning_effort (часть API его не знает) или выбрать модель без рассуждения")  # fmt: skip
+    return f"**LLM не отвечает:** {where}  \n**Причина:** {r['reason']}  \n*Что проверить:* {r['hint']}"
+
+
 def build(client: ApiClient, shared: Any) -> None:
     fields: list[dict[str, Any]] = shared.config_fields
     summary = gr.Markdown()
@@ -77,6 +89,8 @@ def build(client: ApiClient, shared: Any) -> None:
         gr.Markdown(f"### {title}")
         for section in sections:
             with gr.Accordion(f"[{section}]", open=False):
+                if section == "llm":
+                    _build_llm_check(client)
                 for field in (f for f in fields if f["key"].split(".")[0] == section):
                     inputs.append(component(field))
 
@@ -106,3 +120,23 @@ def build(client: ApiClient, shared: Any) -> None:
     apply.click(save, inputs, [summary, *inputs])
     reset.click(restore, None, [summary, *inputs])
     shared.components.setdefault("on_load", []).append((load, [summary, *inputs]))
+
+
+def _build_llm_check(client: ApiClient) -> None:
+    gr.Markdown("Если вы изменили настройки, перед проверкой нажмите «Применить».")
+    with gr.Row():
+        check = gr.Button("Проверить подключение к LLM")
+    checked = gr.Markdown()
+
+    def check_llm() -> str:
+        try:
+            return describe_llm_check(client.check_llm())
+        except ApiError as e:
+            return f"Ошибка: {e}"
+
+    # кнопка заблокирована, пока идёт запрос: модель может отвечать десятки секунд, если ещё загружается
+    busy = gr.update(interactive=False, value="Проверка идёт…")
+    idle = gr.update(interactive=True, value="Проверить подключение к LLM")
+    check.click(lambda: busy, outputs=check, queue=False).then(check_llm, None, checked).then(
+        lambda: idle, outputs=check
+    )
