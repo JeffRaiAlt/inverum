@@ -26,6 +26,7 @@ from inverum.core.observability import TraceSink, get_logger, read_traces, trace
 from inverum.experimental.highlight import Highlighter
 from inverum.experimental.metadata_filter import FiltersDisabled, SearchFilter
 from inverum.pipeline import admin, factory
+from inverum.pipeline.answer_cache import AnswerCache, cache_key
 from inverum.pipeline.artifacts import read_documents, read_json, write_json
 from inverum.pipeline.build import Builder
 from inverum.pipeline.contract import ask_view, doc_id_collisions, external_status, retrieved_view
@@ -93,6 +94,7 @@ class ServiceState:
             runtime.reranker if runtime else None
         )  # 2 ГБ: грузится один раз, не на каждый /index
         self.trace_sink = trace_sink
+        self.answers = AnswerCache(cfg.answer.cache_max_entries, cfg.answer.cache_external_ttl_s)  # кэш /ask
         self.lock = threading.Lock()  # переиндексации не идут параллельно; /ask работает со старым индексом до замены
 
     @classmethod
@@ -142,6 +144,7 @@ class ServiceState:
                 relative = Path(cfg.source.root).relative_to(self.folder_root)
                 write_json(self.selection_path, {"folder": relative.as_posix()})
             self.cfg, self.runtime = cfg, runtime
+            self.answers.clear()  # ответы старого индекса больше не найдутся по ключу: освобождаем память
             elapsed = time.perf_counter() - t0
         collisions = doc_id_collisions(read_documents(result.paths))
         log.info("reindexed", build_id=result.build_id, status=result.status, documents=runtime.documents)
@@ -170,6 +173,8 @@ class ServiceState:
                 self.embedder = None  # новая модель загрузится при POST /index; текущий индекс работает со своей
             if cfg.llm != old.llm:
                 self.llm = factory.make_llm(cfg)
+            if cfg.answer != old.answer:  # другие настройки ответа — старые ответы не нужны
+                self.answers = AnswerCache(cfg.answer.cache_max_entries, cfg.answer.cache_external_ttl_s)
             if cfg.rerank.model_dump(exclude={"min_score", "candidates"}) != old.rerank.model_dump(
                 exclude={"min_score", "candidates"}
             ):
@@ -401,8 +406,20 @@ def create_app(state: ServiceState) -> FastAPI:
                 external_source=external_status(state.cfg, req.mode),
             )
         t0 = time.perf_counter()
-        view = ask_view(rt.planner.ask(req.question, k=req.top_k, mode=req.mode), state.cfg, req.mode)
+        # кэш: тот же вопрос, индекс и настройки; с фильтрами (ЭКСПЕРИМЕНТАЛЬНО §3) — мимо кэша
+        cfg = state.cfg
+        key = None
+        if cfg.answer.cache and req.filters is None:
+            key = cache_key(req.question, req.mode, req.top_k, rt.paths.root.name, cfg)
+            if (cached := state.answers.get(key)) is not None:
+                cached["detail"]["cached"] = True  # trace_id — исходного ответа: его трейс и есть разбор
+                cached["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+                return cached
+        view = ask_view(rt.planner.ask(req.question, k=req.top_k, mode=req.mode), cfg, req.mode)
         view["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+        if key is not None:
+            state.answers.put(key, view)
+        view["detail"]["cached"] = False
         return view
 
     @app.post("/search", response_model=None)

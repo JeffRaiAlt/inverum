@@ -44,13 +44,23 @@ def _table(by_retriever: dict[str, dict[str, Any]]) -> tuple[list[str], list[tup
     return cols, [(name, [row[c] for c in cols]) for name, row in by_retriever.items()]
 
 
+def _final(section: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """Итоговая выдача — последний ретривер цепочки (rerank, без переранжирования — hybrid): её видит LLM."""
+    by_retriever = (section or {}).get("by_retriever") or {}
+    if not by_retriever:
+        return "", {}
+    name = list(by_retriever)[-1]
+    return name, by_retriever[name]
+
+
 def _cards(m: dict[str, Any]) -> list[tuple[str, Any]]:
+    """Карточки вверху отчёта — по итоговой выдаче; baseline и промежуточные ретриверы — в таблицах ниже."""
     cards = []
-    hybrid = (m.get("retrieval") or {}).get("by_retriever", {}).get("hybrid", {})
-    cards += [(f"hybrid {key}", hybrid[key]) for key in ("hit@1", "hit@5") if key in hybrid]
-    for section, label in (("retrieval_docs", "doc_id"), ("retrieval_places", "место")):
-        row = (m.get(section) or {}).get("by_retriever", {}).get("hybrid", {})
-        cards += [(f"hybrid {key} ({label})", row[key]) for key in ("hit_rate@5", "recall@5") if key in row]
+    name, row = _final(m.get("retrieval"))
+    cards += [(f"{name} {key} (фрагмент)", row[key]) for key in ("hit@1", "hit@5") if key in row]
+    for section, label in (("retrieval_docs", "документ"), ("retrieval_places", "место")):
+        name, row = _final(m.get(section))
+        cards += [(f"{name} {key} ({label})", row[key]) for key in ("hit@1", "recall@5", "mrr@10") if key in row]
     cited = m.get("answer_places") or {}
     cards += [(f"ссылки на место: {key}", cited[key]) for key in ("hit_rate", "recall") if cited.get(key) is not None]
     ans = m.get("answers") or {}

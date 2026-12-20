@@ -44,6 +44,10 @@ class _DeadlineExceeded(Exception):
     pass
 
 
+class _ApiError(Exception):
+    """MediaWiki ответил 200, но с полем error (ratelimited, maxlag…): это сбой источника, а не «не найдено»."""
+
+
 class WikipediaTool:
     name = "wikipedia"
     rerank = True  # статья целиком в контекст не идёт: фрагменты отбирает reranker
@@ -108,6 +112,8 @@ class WikipediaTool:
             failure = ("unavailable" if code >= 500 else "error", f"HTTP {code}{hint}")
         except httpx.TransportError as e:
             failure = ("unavailable", type(e).__name__)
+        except _ApiError as e:
+            failure = ("error", f"MediaWiki: {e}")
         except Exception as e:  # не JSON, неожиданная схема ответа
             failure = ("error", f"{type(e).__name__}: {e}")
         else:
@@ -123,7 +129,7 @@ class WikipediaTool:
         page = self._page(query, deadline)
         if page is not None:
             return page
-        found = self._get(deadline, list="search", srsearch=query, srlimit=2, srprop="")["search"]
+        found = self._get(deadline, list="search", srsearch=query, srlimit=2, srprop="").get("search", [])
         return next((p for hit in found if (p := self._page(hit["title"], deadline))), None)
 
     @traced
@@ -142,7 +148,14 @@ class WikipediaTool:
         params = {"action": "query", "format": "json", "formatversion": 2, **params}
         response = self._http.get(self.base_url, params=params, timeout=left)
         response.raise_for_status()
-        return response.json()["query"]
+        data = response.json()
+        if "error" in data:
+            error = data["error"]
+            raise _ApiError(f"{error.get('code', '?')}: {error.get('info', '')}"[:200])
+        if "query" not in data:  # ответ без результата (бывает и без ошибки): считаем, что ничего не найдено
+            log.warning("wikipedia_no_query", params=sorted(params), body=response.text[:300])
+            return {}
+        return data["query"]
 
     # ---------- статья -> фрагменты ----------
 

@@ -109,6 +109,24 @@ def test_wikipedia_searches_when_title_is_ambiguous() -> None:
     assert {c.doc_id for c in wikipedia(handler).call({"queries": ["X"]}).chunks} == {"wikipedia:2"}
 
 
+def test_wikipedia_answer_without_query_is_not_found() -> None:
+    """Ответ без ключа query (CU-10: KeyError в прогоне 9b195622fd91) — «ничего не найдено», а не падение:
+    после пустой страницы инструмент идёт в поиск, и найденная там статья всё равно попадает в ответ."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if params.get("list") == "search":
+            return httpx.Response(200, json={"query": {"search": [{"title": "Электронная подпись"}]}})
+        if params["titles"] == "Электронная подпись":
+            return httpx.Response(200, json={"query": {"pages": [page(3, "Электронная подпись")]}})
+        return httpx.Response(200, json={"batchcomplete": True})  # нет query
+
+    result = wikipedia(handler).call({"queries": ["63-ФЗ"]})
+    assert result.status == "ok" and {c.doc_id for c in result.chunks} == {"wikipedia:3"}
+    empty = wikipedia(lambda r: httpx.Response(200, json={"batchcomplete": True})).call({"queries": ["63-ФЗ"]})
+    assert (empty.status, empty.chunks, empty.detail) == ("ok", [], "статья не найдена")
+
+
 def test_wikipedia_failure_is_a_status() -> None:
     def failing(error: Exception) -> Callable[[httpx.Request], httpx.Response]:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -125,6 +143,10 @@ def test_wikipedia_failure_is_a_status() -> None:
         for handler in handlers:
             result = wikipedia(handler).call({"queries": ["TCP"]})
             assert (result.status, result.chunks) == (status, [])
+    # MediaWiki отвечает 200 и с ошибкой в теле: это сбой источника с причиной, а не KeyError
+    limited = {"error": {"code": "ratelimited", "info": "You've exceeded your rate limit."}}
+    result = wikipedia(lambda r: httpx.Response(200, json=limited)).call({"queries": ["TCP"]})
+    assert (result.status, result.detail) == ("error", "MediaWiki: ratelimited: You've exceeded your rate limit.")
     forbidden = wikipedia(lambda r: httpx.Response(403), contact_env="USER_CONTACT").call({"queries": ["TCP"]})
     assert "USER_CONTACT" in str(forbidden.detail)  # подсказка называет переменную, которую надо задать
 

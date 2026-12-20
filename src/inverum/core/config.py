@@ -205,6 +205,11 @@ class AnswerConfig(Section):
     mode: Literal["answer", "auto"] = "answer"
     auto_min_score: float = Field(default=0.9, ge=0, le=1)
     context_budget_tokens: int = 4000
+    # кэш ответов POST /ask: тот же вопрос с тем же индексом и настройками — готовый ответ без поиска и LLM.
+    # Сбои (LLM или внешний источник недоступны) не кэшируются; ответ с внешними данными живёт cache_external_ttl_s
+    cache: bool = True
+    cache_max_entries: int = Field(default=500, ge=1)
+    cache_external_ttl_s: float = Field(default=86400, ge=0)
 
 
 class CbrRateConfig(Section):

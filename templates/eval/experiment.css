@@ -22,3 +22,9 @@ td.num { font-variant-numeric:tabular-nums; white-space:nowrap; }
 .ref { margin-top:6px; padding:4px 8px; border-left:3px solid var(--good); }
 .tag { display:inline-block; padding:0 8px; border-radius:10px; border:1px solid currentColor; font-size:12px; }
 details { margin:4px 0; } summary { cursor:pointer; }
+/* пояснения к ретриверам и метрикам */
+.legend { margin: 1rem 0; }
+.legend summary { cursor: pointer; font-weight: 600; }
+.legend dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: .6rem 0 0; }
+.legend dt { font-weight: 600; }
+.legend dd { margin: 0; }

@@ -28,7 +28,10 @@ def format_answer(data: dict[str, Any]) -> str:
             lines.append(f"- [{s['n']}] {link} — «{_short(s.get('excerpt', ''))}»")
     lines += format_tools(data.get("external_source", {}))
     lines += format_llm_error((data.get("detail") or {}).get("llm_error"))
-    return "\n".join([*lines, "", f"*Статус: {STATUS.get(data.get('status'), data.get('status'))}*"])
+    status = f"Статус: {STATUS.get(data.get('status'), data.get('status'))}"
+    if (data.get("detail") or {}).get("cached"):  # тот же вопрос уже задавали: ответ из кэша, без поиска и LLM
+        status += " · из кэша"
+    return "\n".join([*lines, "", f"*{status}*"])
 
 
 def format_llm_error(error: dict[str, Any] | None) -> list[str]:
